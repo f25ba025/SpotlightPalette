@@ -1229,6 +1229,56 @@
             }
         }
 
+        // ユーザー管理画面の並び順（見出しクリックで切り替え）
+        // key: id / name / email / role / score / count / status、dir: 'asc' | 'desc'
+        let usersSort = { key: 'status', dir: 'asc' };
+        try {
+            const saved = JSON.parse(localStorage.getItem('spotlight_users_sort') || 'null');
+            if (saved && saved.key && (saved.dir === 'asc' || saved.dir === 'desc')) usersSort = saved;
+        } catch (e) { /* 保存できない環境では既定の並び順を使う */ }
+
+        // 数値の列は、最初のクリックで大きい順にする
+        const USERS_SORT_DEFAULT_DIR = { id: 'asc', name: 'asc', email: 'asc', role: 'asc', score: 'desc', count: 'desc', status: 'asc' };
+
+        function sortUsersBy(key) {
+            if (usersSort.key === key) {
+                usersSort = { key, dir: usersSort.dir === 'asc' ? 'desc' : 'asc' };
+            } else {
+                usersSort = { key, dir: USERS_SORT_DEFAULT_DIR[key] || 'asc' };
+            }
+            try { localStorage.setItem('spotlight_users_sort', JSON.stringify(usersSort)); } catch (e) { }
+            renderUsersTable();
+        }
+
+        function compareUsers(a, b) {
+            const text = v => String(v ?? '');
+            const byText = (x, y) => text(x).localeCompare(text(y), 'ja', { numeric: true, sensitivity: 'base' });
+            let r = 0;
+            switch (usersSort.key) {
+                case 'id': r = byText(a.id, b.id); break;
+                case 'name': r = byText(a.name, b.name); break;
+                case 'email': r = byText(a.email, b.email); break;
+                // 管理者 → 作業者 の順
+                case 'role': r = (a.role === 'admin' ? 0 : 1) - (b.role === 'admin' ? 0 : 1); break;
+                case 'score': r = (Number(a.score) || 0) - (Number(b.score) || 0); break;
+                case 'count': r = (Number(a.count) || 0) - (Number(b.count) || 0); break;
+                // 利用中 → 停止中 の順
+                case 'status': r = (a.active === false ? 1 : 0) - (b.active === false ? 1 : 0); break;
+            }
+            if (usersSort.dir === 'desc') r = -r;
+            // 同じ値どうしは氏名順にして、並びを安定させる
+            return r || byText(a.name, b.name) || byText(a.id, b.id);
+        }
+
+        function updateUsersSortMarks() {
+            document.querySelectorAll('#users-table .sortable-th').forEach(th => {
+                const mark = th.querySelector('.sort-mark');
+                const active = th.dataset.sortKey === usersSort.key;
+                th.classList.toggle('sorted', active);
+                if (mark) mark.textContent = active ? (usersSort.dir === 'asc' ? ' ▲' : ' ▼') : '';
+            });
+        }
+
         function renderUsersTable() {
             const tbody = document.getElementById('users-table-body');
             if (!tbody) return;
@@ -1240,8 +1290,8 @@
                 return;
             }
 
-            // 利用中の人を先に、停止中の人を後ろに並べる
-            [...users].sort((a, b) => (a.active === false) - (b.active === false)).forEach(u => {
+            updateUsersSortMarks();
+            [...users].sort(compareUsers).forEach(u => {
                 const tr = document.createElement('tr');
                 const isActive = u.active !== false;
                 const isSelf = currentUser && u.id === currentUser.id;
@@ -1667,6 +1717,20 @@
             text-align: left;
             border-bottom: 1px solid var(--border);
             font-size: 13px;
+        }
+
+        .sortable-th {
+            cursor: pointer;
+            user-select: none;
+            white-space: nowrap;
+        }
+
+        .sortable-th:hover {
+            text-decoration: underline;
+        }
+
+        .sortable-th.sorted {
+            color: var(--primary);
         }
 
         .ranking-table th {
@@ -2101,13 +2165,13 @@
                 <table class="ranking-table" style="border: 1px solid var(--border);" id="users-table">
                     <thead>
                         <tr>
-                            <th>ユーザーID</th>
-                            <th>氏名</th>
-                            <th>メールアドレス</th>
-                            <th>システム権限</th>
-                            <th>累計スコア</th>
-                            <th>清掃完了回数</th>
-                            <th>状態</th>
+                            <th class="sortable-th" data-sort-key="id" onclick="sortUsersBy('id')">ユーザーID<span class="sort-mark"></span></th>
+                            <th class="sortable-th" data-sort-key="name" onclick="sortUsersBy('name')">氏名<span class="sort-mark"></span></th>
+                            <th class="sortable-th" data-sort-key="email" onclick="sortUsersBy('email')">メールアドレス<span class="sort-mark"></span></th>
+                            <th class="sortable-th" data-sort-key="role" onclick="sortUsersBy('role')">システム権限<span class="sort-mark"></span></th>
+                            <th class="sortable-th" data-sort-key="score" onclick="sortUsersBy('score')">累計スコア<span class="sort-mark"></span></th>
+                            <th class="sortable-th" data-sort-key="count" onclick="sortUsersBy('count')">清掃完了回数<span class="sort-mark"></span></th>
+                            <th class="sortable-th" data-sort-key="status" onclick="sortUsersBy('status')">状態<span class="sort-mark"></span></th>
                             <th>操作</th>
                         </tr>
                     </thead>
