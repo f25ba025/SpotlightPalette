@@ -59,6 +59,14 @@
                 if (error) throw error;
 
                 if (data) {
+                    // 利用停止中のアカウントはログインさせない
+                    if (data.active === false) {
+                        alert("このアカウント（" + googleEmail + "）は利用停止されています。");
+                        await supabaseClient.auth.signOut();
+                        document.getElementById('login-modal').style.display = 'flex';
+                        return;
+                    }
+
                     // 管理者権限（admin）のチェック
                     if (data.role !== "admin") {
                         alert("アクセスエラー：このアカウント（" + googleEmail + "）には管理者権限がありません。");
@@ -164,7 +172,10 @@
                     supabaseClient.from('logs').select('*').order('created_at', { ascending: false }).limit(50)
                 ]);
 
-                appData.users = resUsers.data || [];
+                // allUsers: 停止中も含む全員（ユーザー管理画面用）
+                // users: 利用中の人だけ（当番表・自動割り当て・ランキング用）
+                appData.allUsers = resUsers.data || [];
+                appData.users = appData.allUsers.filter(u => u.active !== false);
                 appData.factories = resFactories.data || [];
 
                 appData.areas = (resAreas.data || []).map(a => ({
@@ -1025,7 +1036,7 @@
             const box = document.getElementById('rotation-preview');
             const p = rotationPreview;
             if (!p) { box.innerHTML = ''; return; }
-            const userName = id => (appData.users.find(u => u.id === id) || {}).name || id;
+            const userName = id => ((appData.allUsers || appData.users).find(u => u.id === id) || {}).name || id;
             const bySlot = new Map(p.slots.map(s => [s.areaId + '|' + s.day, s]));
             const changed = p.slots.filter(s => s.before !== s.userId).length;
             const overwritten = p.slots.filter(s => s.before && s.before !== s.userId).length;
@@ -1223,27 +1234,70 @@
             if (!tbody) return;
             tbody.innerHTML = '';
 
-            if (!appData.users || appData.users.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:#999;">ユーザーデータが取得されていません。</td></tr>';
+            const users = appData.allUsers || appData.users || [];
+            if (users.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; color:#999;">ユーザーデータが取得されていません。</td></tr>';
                 return;
             }
 
-            appData.users.forEach(u => {
+            // 利用中の人を先に、停止中の人を後ろに並べる
+            [...users].sort((a, b) => (a.active === false) - (b.active === false)).forEach(u => {
                 const tr = document.createElement('tr');
+                const isActive = u.active !== false;
+                const isSelf = currentUser && u.id === currentUser.id;
                 const roleBadge = u.role === 'admin'
                     ? '<span class="badge badge-admin">管理者 (admin)</span>'
                     : '<span class="badge badge-worker">作業者 (worker)</span>';
+                const statusBadge = isActive
+                    ? '<span style="color:green; font-weight:bold;">利用中</span>'
+                    : `<span style="color:#999; font-weight:bold;">停止中</span><br><span style="font-size:10px; color:#999;">${escapeHtml(formatRequestDate(u.deactivated_at))}</span>`;
+                const actionBtn = isSelf
+                    ? '<span style="font-size:11px; color:#999;">（自分）</span>'
+                    : isActive
+                        ? `<button class="btn" style="background:#fff; color:#c0392b; border:1px solid #c0392b; padding:4px 10px; font-size:12px;" onclick="toggleUserActive('${escapeHtml(u.id)}', false)">利用停止</button>`
+                        : `<button class="btn" style="background:#fff; color:var(--primary); border:1px solid var(--primary); padding:4px 10px; font-size:12px;" onclick="toggleUserActive('${escapeHtml(u.id)}', true)">利用再開</button>`;
 
+                if (!isActive) tr.style.opacity = '0.6';
                 tr.innerHTML = `
-                  <td><code>${u.id || '-'}</code></td>
-                  <td><strong>${u.name || '-'}</strong></td>
-                  <td>${u.email || '-'}</td>
+                  <td><code>${escapeHtml(u.id || '-')}</code></td>
+                  <td><strong>${escapeHtml(u.name || '-')}</strong></td>
+                  <td>${escapeHtml(u.email || '-')}</td>
                   <td>${roleBadge}</td>
                   <td><strong>${(Number(u.score) || 0).toLocaleString()}</strong> pt</td>
                   <td>${Number(u.count) || 0} 回</td>
+                  <td>${statusBadge}</td>
+                  <td>${actionBtn}</td>
               `;
                 tbody.appendChild(tr);
             });
+        }
+
+        // 利用停止 / 利用再開（DB関数 set_user_active を呼ぶ）
+        async function toggleUserActive(userId, active) {
+            const u = (appData.allUsers || []).find(x => x.id === userId);
+            if (!u) return;
+            const msg = active
+                ? `「${u.name}」（${u.email}）の利用を再開します。よろしいですか？\n※ 当番表には自動で戻りません。必要に応じて割り当て直してください。`
+                : `「${u.name}」（${u.email}）の利用を停止します。よろしいですか？\n・この人はログインしてもデータを見られなくなります\n・当番表からこの人の担当が外れます（未設定になります）\n・スコアや履歴は残ります`;
+            if (!confirm(msg)) return;
+            try {
+                const { data, error } = await supabaseClient.rpc('set_user_active', { p_user_id: userId, p_active: active });
+                if (error) throw error;
+                await loadFromSupabase();
+                renderUsersTable();
+                renderScheduleTable();
+                renderDashboard();
+                renderRankingsAndLogs();
+                if (active) {
+                    alert("利用を再開しました。");
+                } else {
+                    const n = (data && data.cleared_schedules) || 0;
+                    alert(`利用を停止しました。${n > 0 ? `当番表から ${n} エリア分の担当を外しました。` : ''}`);
+                }
+            } catch (err) {
+                console.error("利用停止/再開エラー:", err);
+                alert("処理できませんでした。\n" + ((err && err.message) || err));
+            }
         }
 
         function renderRankingsAndLogs() {
@@ -2053,6 +2107,8 @@
                             <th>システム権限</th>
                             <th>累計スコア</th>
                             <th>清掃完了回数</th>
+                            <th>状態</th>
+                            <th>操作</th>
                         </tr>
                     </thead>
                     <tbody id="users-table-body"></tbody>
