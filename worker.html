@@ -58,6 +58,14 @@
                     return;
                 }
 
+                if (userData && userData.active === false) {
+                    // 利用停止中のアカウント
+                    alert("このアカウント（" + googleEmail + "）は利用停止されています。\n管理者にお問い合わせください。");
+                    await supabaseClient.auth.signOut();
+                    document.getElementById('login-overlay').style.display = 'flex';
+                    return;
+                }
+
                 if (userData) {
                     // 登録されているユーザーであればログイン成功！
                     currentUser = userData;
@@ -100,7 +108,8 @@
                     supabaseClient.from('logs').select('*').order('created_at', { ascending: false }).limit(20)
                 ]);
 
-                appData.users = resUsers.data || [];
+                // 利用停止中の人はランキングなどに表示しない
+                appData.users = (resUsers.data || []).filter(u => u.active !== false);
                 appData.factories = resFactories.data || [];
 
                 appData.areas = (resAreas.data || []).map(a => ({
